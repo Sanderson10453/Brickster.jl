@@ -78,6 +78,39 @@ function _query_db_poll_for_success(workspace :: BricksterClient, statement_id :
 end
 
 """
+    _append_rows!(columns, rows)
+
+Appends rows to the matching dataframe column in place
+
+# Arguments
+- `columns`: The column changed in place
+-`rows`: The data array rows returned by databricks
+
+"""
+function _append_rows!(columns, rows)
+    ## Looping through each row
+    for row in rows
+
+        # Grabbing the column index of each field
+        for (i, field) in enumerate(row)
+            
+            # Adding the data to the columns
+            push!(columns[i], _parse_field(field))
+        end
+    end
+    
+    return columns
+end
+
+"""
+    _empty_columns(n)
+A helper to correctly build empty vectors for the columns
+"""
+function _empty_columns(n) 
+    return [Vector{Union{Missing, String}}() for _ in 1 : n]
+end
+
+"""
     _fetch_rows(links)
 
 Downloads every row from the external s3 links 
@@ -88,7 +121,6 @@ Downloads every row from the external s3 links
 function _fetch_rows(links)
     
     ## Attributes
-    rows = []
     for info in links
 
         # Appending the rows to the list
@@ -133,9 +165,13 @@ function _query_db_lf(workspace :: BricksterClient, parsed_response)
 
     # Need col names from first chunk header
     df_cols = [col[:name] for col in parsed_response[:manifest][:schema][:columns]]
+    columns = _empty_columns(length(df_cols))
+    sizehint!.(columns, parsed_response[:manifest][:total_row_count])
 
     # Grabbing first chunk of data
-    data = _fetch_rows(links)
+    for info in links
+        _append_rows!(columns, JSON3.read(HTTP.get(info.external_link).body))
+    end
 
     ## Checking for more chunks
     next_chunk = get(parsed_response.result, :next_chunk_index, nothing)
@@ -147,17 +183,17 @@ function _query_db_lf(workspace :: BricksterClient, parsed_response)
                             )
         chunk_parsed = JSON3.read(chunk_res.body)
 
-        # Creating list of data - MAKE A HELPER
-        append!(data, _fetch_rows(chunk_parsed.external_links))
+        # Getting the next chunks
+        for info in chunk_parsed.external_links
+            _append_rows!(columns, JSON3.read(HTTP.get(info.external_link).body))
+        end
 
+        # Check if there's another chunk
         next_chunk = get(chunk_parsed, :next_chunk_index, nothing)
     end
+    
 
-    # Grabbing dataframe rows
-    df_rows = [[_parse_field(field) for field in row] for row in data]
-
-    return DataFrame([col => [row[i] for row in df_rows]
-                        for (i, col) in enumerate(df_cols) ])
+    return DataFrame(columns, df_cols; copycols = false)
 end
 
 """
